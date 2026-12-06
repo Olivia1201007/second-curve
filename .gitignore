@@ -7,3 +7,8 @@ venv/
 .env
 .env.*
 !.env.example
+scripts/.cache-mca-2024.json
+
+dist/
+*.bundle
+*.patch

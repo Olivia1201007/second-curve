@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Build the compact standard administrative-region dataset used by the app.
+
+Source
+------
+民政部《2024年中华人民共和国县以上行政区划代码》
+https://www.mca.gov.cn/mzsj/xzqh/2025/202401xzqh.html
+
+The official page is HTML and is mirrored as structured JSON by:
+https://github.com/small-dream/China_Province_City
+File: 2024年最新中华人民共和国县以上行政区划代码.json
+
+The mirror is pinned by SHA-256 so the generated data is reproducible and is
+never invented by a model. Run this script to rebuild `public/data/regions.json`:
+
+    python3 scripts/build_regions.py
+
+Output format is intentionally compact: [code, name, children]. The browser
+expands it to full records (code, name, level, parent_code, full_region_path,
+province_code/name, city_code/name, district_code/name, version, source).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+from urllib import request
+
+SOURCE_URL = (
+    "https://raw.githubusercontent.com/small-dream/China_Province_City/"
+    "master/2024%E5%B9%B4%E6%9C%80%E6%96%B0%E4%B8%AD%E5%8D%8E%E4%BA%BA%E6%B0%91%E5%85%B1%E5%92%8C%E5%9B%BD%E5%8E%BF%E4%BB%A5%E4%B8%8A%E8%A1%8C%E6%94%BF%E5%8C%BA%E5%88%92%E4%BB%A3%E7%A0%81.json"
+)
+SOURCE_SHA256 = "db629129c78d35d65332c2a90047887e86d404301f31f0c647ff290e5abd1518"
+OFFICIAL_URL = "https://www.mca.gov.cn/mzsj/xzqh/2025/202401xzqh.html"
+DATA_VERSION = "MCA-2024"
+SOURCE_NAME = "民政部2024年中华人民共和国县以上行政区划代码"
+RETRIEVED_AT = "2026-12-06"
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "public" / "data" / "regions.json"
+JS_OUTPUT = ROOT / "public" / "js" / "regions-data.js"
+CACHE = ROOT / "scripts" / ".cache-mca-2024.json"
+
+
+def load_source(refresh: bool) -> list:
+    if CACHE.exists() and not refresh:
+        raw = CACHE.read_bytes()
+    else:
+        with request.urlopen(SOURCE_URL, timeout=60) as response:
+            raw = response.read()
+        CACHE.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != SOURCE_SHA256:
+        raise SystemExit(f"Source checksum mismatch: {digest} != {SOURCE_SHA256}")
+    return json.loads(raw.decode("utf-8"))
+
+
+def normalize_code(code: str) -> str:
+    code = str(code).strip().rstrip("*")
+    if len(code) != 6 or not code.isdigit():
+        raise ValueError(f"Invalid 6-digit administration code: {code!r}")
+    return code
+
+
+def build(source: list) -> dict:
+    provinces = []
+    for province in source:
+        province_code = normalize_code(province["code"])
+        province_name = province["name"].strip()
+        cities = []
+        for city in province.get("cityList", []):
+            city_code = normalize_code(city["code"])
+            city_name = city["name"].strip().rstrip("*")
+            areas = [
+                [normalize_code(area["code"]), area["name"].strip().rstrip("*")]
+                for area in city.get("areaList", [])
+            ]
+            areas.sort(key=lambda item: item[0])
+            # Municipalities repeat the province as a fake city. Keep the code
+            # for matching but mark it so the selector can skip this empty level.
+            flags = []
+            if city_code == province_code and city_name == province_name:
+                flags.append("municipality")
+            cities.append([city_code, city_name, areas, flags])
+        cities.sort(key=lambda item: item[0])
+        provinces.append([province_code, province_name, cities])
+    provinces.sort(key=lambda item: item[0])
+
+    return {
+        "meta": {
+            "data_version": DATA_VERSION,
+            "source": SOURCE_NAME,
+            "source_url": OFFICIAL_URL,
+            "mirror_url": SOURCE_URL,
+            "mirror_sha256": SOURCE_SHA256,
+            "retrieved_at": RETRIEVED_AT,
+            "coverage": "省、地市、县区三级；港澳台仅省级（官方页面说明暂缺地市和区县信息）",
+            "schema": "[code, name, children], children of province = [code, name, areas, flags]",
+            "notes": [
+                "统计用区划代码不再由统计局公开，本项目采用民政部公开的国家标准行政区划代码。",
+                "省直辖县级行政单位在源数据中以无下属区县的市级条目出现，按市级选择处理。",
+                "开发区、园区等功能区不在民政部公布范围内。",
+            ],
+        },
+        "provinces": provinces,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--refresh", action="store_true", help="重新下载源数据")
+    parser.add_argument("--check", action="store_true", help="只校验，不写入")
+    args = parser.parse_args()
+    data = build(load_source(args.refresh))
+    serialized = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if args.check:
+        print(f"OK: {len(data['provinces'])} provinces, "
+              f"{sum(len(p[2]) for p in data['provinces'])} cities, "
+              f"{sum(len(c[2]) for p in data['provinces'] for c in p[2])} districts, "
+              f"{len(serialized)} bytes")
+        return
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT.write_text(serialized, encoding="utf-8")
+    JS_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    JS_OUTPUT.write_text(
+        "/* Generated by scripts/build_regions.py. Do not edit by hand. */\n"
+        "window.__SC_REGIONS_DATA__=" + serialized + ";\n",
+        encoding="utf-8",
+    )
+    print(f"Wrote {OUTPUT} ({len(serialized)} bytes)")
+    print(f"Wrote {JS_OUTPUT}")
+    print("Source:", OFFICIAL_URL)
+
+
+if __name__ == "__main__":
+    main()

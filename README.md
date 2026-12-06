@@ -54,6 +54,14 @@ API Key 可在 <https://platform.openai.com/api-keys> 创建。API 需要账户�
 
 自动化测试使用本机模拟上游和浏览器 `fetch`，不需要真实 Key，也不会连接或消耗 OpenAI 额度。浏览器可检查页面、岗位筛选/详情/收藏、资料与求职进度、简历导入和模型菜单；未配置 Key 时聊天与岗位匹配会显示明确错误。流式输出、取消和中断由适配器模拟测试覆盖。真实 OpenAI 连通性及任何公开部署均须另行配置和验收。
 
+## 标准行政区划与地区筛选
+
+招聘筛选已改为「省 → 市 → 区县」三级结构，支持搜索、简称、常用城市、返回上一级、清除与重选，并正确处理直辖市和暂未公布下辖区县的中国香港/中国澳门/中国台湾。所有地区选择均绑定 6 位行政区划代码，岗位、职业档案、求职记录、订阅和薪资分析共用 `province_code / city_code / district_code / full_region_path` 字段。
+
+数据版本：**MCA-2024**，来源为民政部《2024年中华人民共和国县以上行政区划代码》（<https://www.mca.gov.cn/mzsj/xzqh/2025/202401xzqh.html>）。`public/data/regions.json` 与同步加载用的 `public/js/regions-data.js` 由 `scripts/build_regions.py` 从固定 SHA-256 的结构化镜像生成；运行 `python3 scripts/build_regions.py --check` 可校验数据规模。旧地区数据迁移时仅对可唯一确认的路径自动标准化，无法确认的条目会标记 `region_unconfirmed` 并要求用户重新选择。薪资分析只使用所选城市的真实样本，样本不足时明确提示，不会用其他城市数据替代。
+
+新增自动化测试：`node --test tests/region.test.mjs` 覆盖全国三级选择、重名搜索、城市切换、订阅更新、清除重选、键盘适配检查、历史迁移与未知地区处理；原有 `test_server.py` 与 `test_adapter.mjs` 测试保持通过。
+
 ## 回滚
 
 迁移前的 `main` 保存在 `backup/main-pre-openai-migration-20261120`。发布后如需恢复旧项目，优先对迁移提交执行 `git revert <迁移提交 SHA>` 并正常推送，让托管平台重新部署回滚提交；不要 force-push。部署服务尚未配置前，本仓库不会自动发布公网网站。
